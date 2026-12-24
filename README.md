@@ -88,12 +88,16 @@ bash remote_fetch.sh --ip 192.0.2.10 --port 8080 --file /tmp/report.txt --os lin
 
 ## 🔧 Installation / Setup
 
-To run these tools from anywhere, you can create symlinks in your `/usr/local/bin`:
+From the repository directory, make the scripts executable and create symlinks in `/usr/local/bin` to run them from anywhere:
 
 ```bash
+chmod +x serve_local.sh serve_local.py remote_fetch.sh
 sudo ln -s "$(pwd)/serve_local.sh" /usr/local/bin/srvl
 sudo ln -s "$(pwd)/serve_local.py" /usr/local/bin/srvp
-/```
+sudo ln -s "$(pwd)/remote_fetch.sh" /usr/local/bin/srvf
+```
+
+Run `srvl` for the Bash local server, `srvp` for the Python local server, or `srvf` for the standalone Bash remote-fetch helper.
 
 ---
 
