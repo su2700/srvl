@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage() {
   printf '%s\n' \
-    'Usage: bash remote_fetch.sh [--mode pull|push] [--method http|nc] [--ip HOST] [--port PORT] [--file PATH] [--os linux|windows] [--start|--no-start]' \
+    'Usage: bash remote_fetch.sh [--mode pull|push] [--method http|nc|b64] [--ip HOST] [--port PORT] [--file PATH] [--os linux|windows] [--start|--no-start]' \
     '' \
     'Generate serve/receive and transfer command pairs for Pull or Push mode.' \
     'In Push mode, can also start the local receiver directly on this machine.' \
@@ -12,7 +12,7 @@ usage() {
     '' \
     '  --mode MODE     Transfer mode: pull (Remote serves -> Local downloads)' \
     '                                 push (Local receives <- Remote uploads)' \
-    '  --method TYPE   Push method:   http (Python3 receiver) or nc (Netcat)' \
+    '  --method TYPE   Push method:   http (Python3 receiver), nc (Netcat), or b64 (Base64 stdout)' \
     '  --ip HOST       Server IP/hostname (Remote IP in pull; Local/Kali IP in push)' \
     '  --port PORT     Listening port on the server side (default: 8000)' \
     '  --file PATH     Full path to the file on the remote machine' \
@@ -110,8 +110,8 @@ if (( BASH_VERSINFO[0] < 4 )); then die 'Bash 4 or newer is required.'; fi
 if [[ -n "$mode" && "$mode" != pull && "$mode" != push ]]; then
   die '--mode must be pull or push.'
 fi
-if [[ -n "$method" && "$method" != http && "$method" != nc ]]; then
-  die '--method must be http or nc.'
+if [[ -n "$method" && "$method" != http && "$method" != nc && "$method" != b64 ]]; then
+  die '--method must be http, nc, or b64.'
 fi
 if [[ -n "$port" ]]; then valid_port "$port" || die 'Port must be from 1 to 65535.'; fi
 if [[ -n "$remote_os" && "$remote_os" != linux && "$remote_os" != windows ]]; then
@@ -132,26 +132,44 @@ while [[ -z "$mode" ]]; do
   esac
 done
 
-if [[ -z "$server_ip" ]]; then
-  if [[ "$mode" == pull ]]; then
-    prompt 'Remote machine IP / hostname (where server runs)'
-  else
-    default_local_ip="$(detect_local_ip)"
-    prompt 'Local (Kali) IP / hostname (where receiver runs)' "$default_local_ip"
-  fi
-  server_ip="$REPLY"
+if [[ "$mode" == push ]]; then
+  while [[ -z "$method" ]]; do
+    printf '\nPush Transfer Method:\n' >&2
+    printf '  [1] HTTP POST (Python3 receiver on Kali + PowerShell/curl on target)\n' >&2
+    printf '  [2] Netcat    (nc receiver on Kali + nc/nc64 on target)\n' >&2
+    printf '  [3] Base64    (Terminal stdout fallback — when all outbound ports are blocked)\n' >&2
+    prompt 'Enter number' 1
+    case "$REPLY" in
+      1) method=http ;;
+      2) method=nc ;;
+      3) method=b64 ;;
+      *) printf 'Invalid selection. Enter 1, 2, or 3.\n' >&2 ;;
+    esac
+  done
 fi
-[[ -n "$server_ip" ]] || die 'IP address is required.'
 
-while [[ -z "$port" ]]; do
-  if [[ "$mode" == pull ]]; then
-    prompt 'Port to host on the REMOTE machine' 8000
-  else
-    prompt 'Port to listen on the LOCAL (Kali) receiver' 8080
+if [[ "$mode" == pull || "$method" != b64 ]]; then
+  if [[ -z "$server_ip" ]]; then
+    if [[ "$mode" == pull ]]; then
+      prompt 'Remote machine IP / hostname (where server runs)'
+    else
+      default_local_ip="$(detect_local_ip)"
+      prompt 'Local (Kali) IP / hostname (where receiver runs)' "$default_local_ip"
+    fi
+    server_ip="$REPLY"
   fi
-  if valid_port "$REPLY"; then port="$REPLY"; else printf 'Invalid port. Enter 1-65535.\n' >&2; fi
-done
-port="$((10#$port))"
+  [[ -n "$server_ip" ]] || die 'IP address is required.'
+
+  while [[ -z "$port" ]]; do
+    if [[ "$mode" == pull ]]; then
+      prompt 'Port to host on the REMOTE machine' 8000
+    else
+      prompt 'Port to listen on the LOCAL (Kali) receiver' 8080
+    fi
+    if valid_port "$REPLY"; then port="$REPLY"; else printf 'Invalid port. Enter 1-65535.\n' >&2; fi
+  done
+  port="$((10#$port))"
+fi
 
 if [[ -z "$remote_filepath" ]]; then
   prompt 'File path + filename on the REMOTE machine (e.g. C:\Temp\file.zip or /tmp/file.tar.gz)'
@@ -168,22 +186,12 @@ while [[ -z "$remote_os" ]]; do
   esac
 done
 
-if [[ "$mode" == push ]]; then
-  while [[ -z "$method" ]]; do
-    printf '\nPush Transfer Method:\n  [1] HTTP POST (Python3 receiver on Kali + PowerShell/curl on target)\n  [2] Netcat    (nc receiver on Kali + nc/nc64 on target)\n' >&2
-    prompt 'Enter number' 1
-    case "$REPLY" in
-      1) method=http ;;
-      2) method=nc ;;
-      *) printf 'Invalid selection. Enter 1 or 2.\n' >&2 ;;
-    esac
-  done
-fi
-
 for value in "$server_ip" "$remote_filepath"; do
   [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || die 'Inputs must be a single line.'
 done
-[[ "$server_ip" != -* && "$server_ip" != *[[:space:]/]* ]] || die 'Enter an IP address or hostname, without a scheme or path.'
+if [[ -n "$server_ip" ]]; then
+  [[ "$server_ip" != -* && "$server_ip" != *[[:space:]/]* ]] || die 'Enter an IP address or hostname, without a scheme or path.'
+fi
 
 if [[ "$remote_os" == windows ]]; then
   normalized_path="${remote_filepath//\\//}"
@@ -276,11 +284,64 @@ POWERSHELL
 
 else
   sudo_prefix=""
-  if (( port < 1024 )); then
+  if [[ -n "$port" ]] && (( port < 1024 )); then
     sudo_prefix="sudo "
   fi
 
-  if [[ "$method" == http ]]; then
+  if [[ "$method" == b64 ]]; then
+    printf '\n================================================================\n'
+    printf 'Mode:       PUSH — Base64 (Terminal stdout -> Local decode)\n'
+    printf 'Direction:  Remote terminal -> Local (Kali)\n'
+    printf 'Save Path:  ./loot/%s\n' "$remote_filename"
+    printf 'Note:       Fallback for small files when all outbound ports are blocked.\n'
+    printf '================================================================\n'
+
+    printf '\nRun on the REMOTE machine (prints chunked base64 to terminal):\n'
+    if [[ "$remote_os" == windows ]]; then
+      ps_b64="\$b=[IO.File]::ReadAllBytes($ps_filepath);\"Bytes: \$(\$b.Length)\";\$s=[Convert]::ToBase64String(\$b);\"===BEGIN_B64===\";for(\$i=0;\$i -lt \$s.Length;\$i+=1000){\$s.Substring(\$i,[Math]::Min(1000,\$s.Length-\$i))};\"===END_B64===\""
+      option 'PowerShell (1000-char chunks + markers)' "$ps_b64"
+      option 'CMD (certutil fallback)' "certutil -encode $(cmd_quote "$remote_filepath") \"%TEMP%\\b64.tmp\" && type \"%TEMP%\\b64.tmp\" && del \"%TEMP%\\b64.tmp\""
+    else
+      option 'Linux (base64 1000-char wrap + markers)' "wc -c < $q_filepath && echo '===BEGIN_B64===' && base64 -w 1000 $q_filepath && echo '===END_B64==='"
+    fi
+
+    printf '\nVerify checksum after decode:\n'
+    if [[ "$remote_os" == windows ]]; then
+      printf '  Remote (PowerShell): (Get-FileHash -LiteralPath %s -Algorithm SHA256).Hash.ToLower()\n' "$ps_filepath"
+    else
+      printf '  Remote (Linux):      sha256sum %s\n' "$q_filepath"
+    fi
+    printf '  Local  (Kali):       sha256sum %s\n' "$(sh_quote "loot/$remote_filename")"
+
+    if [[ -z "$start_receiver" ]]; then
+      prompt "Paste base64 now on Kali to decode into loot/$remote_filename? (Y/n)" Y
+      case "$REPLY" in
+        [nN]*) start_receiver=no ;;
+        *) start_receiver=yes ;;
+      esac
+    fi
+
+    if [[ "$start_receiver" == yes ]]; then
+      mkdir -p loot
+      printf '\n[*] Paste base64 below (end with ===END_B64=== or Ctrl+D):\n'
+      b64_buf=""
+      while IFS= read -r line; do
+        line="${line//$'\r'/}"
+        [[ "$line" == "===END_B64===" || "$line" == "-----END CERTIFICATE-----" ]] && break
+        [[ "$line" == "===BEGIN_B64===" || "$line" == "-----BEGIN CERTIFICATE-----" ]] && continue
+        b64_buf+="${line//[[:space:]]/}"
+      done
+      [[ -n "$b64_buf" ]] || die 'No base64 data received.'
+      printf '%s' "$b64_buf" | base64 -d > "loot/$remote_filename" || die 'Base64 decode failed (check for missing/corrupted characters).'
+      saved_bytes="$(wc -c < "loot/$remote_filename" | tr -d '[:space:]')"
+      saved_sha="$(sha256sum "loot/$remote_filename" | awk '{print $1}')"
+      printf '\n[+] Saved loot/%s (%s bytes) sha256=%s\n\n' "$remote_filename" "$saved_bytes" "$saved_sha"
+    else
+      printf '\nManual local decode command (paste base64, then Ctrl+D):\n'
+      option 'Base64 Decode' "mkdir -p loot && grep -vE '^(===|-----)' | tr -d '\\r\\n ' | base64 -d > $(sh_quote "loot/$remote_filename")"
+    fi
+
+  elif [[ "$method" == http ]]; then
     auth_token="$(gen_token)"
     push_url="http://$url_host:$port/upload/$encoded_filename"
 
