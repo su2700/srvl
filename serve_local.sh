@@ -76,8 +76,9 @@ is_port_in_use() {
     local py_cmd="python3"
     command -v python3 >/dev/null 2>&1 || py_cmd="python"
     local target_ip="${LOCAL_IP:-0.0.0.0}"
-    if ! $py_cmd -c "
-import socket, sys
+    local py_rc=0
+    $py_cmd -c "
+import errno, socket, sys
 try:
     st = socket.SOCK_DGRAM if '$proto' == 'udp' else socket.SOCK_STREAM
     s = socket.socket(socket.AF_INET, st)
@@ -90,11 +91,19 @@ try:
         s2.bind(('$target_ip', $port))
         s2.close()
     sys.exit(0)
+except OSError as e:
+    if e.errno in (errno.EACCES, errno.EPERM):
+        sys.exit(2)
+    sys.exit(1)
 except Exception:
     sys.exit(1)
-" >/dev/null 2>&1; then
+" >/dev/null 2>&1 || py_rc=$?
+    if [[ $py_rc -eq 0 ]]; then
+      return 1
+    elif [[ $py_rc -eq 1 ]]; then
       return 0
     fi
+    # py_rc == 2 (EACCES/EPERM): fall through to ss/lsof/fuser
   fi
 
   if command -v ss >/dev/null 2>&1; then
@@ -127,11 +136,15 @@ select_port() {
   local protocol="$1" variable="$2" default="${!2}" input_port candidate scan_ports
   if (( default < 1024 && EUID != 0 )); then
     case "$protocol" in
-      HTTP) default=8000 ;;
+      HTTP) default=8080 ;;
       HTTPS) default=8443 ;;
       FTP) default=2121 ;;
     esac
+    echo -e "${YELLOW}⚠️ Running without root: default $protocol port set to $default (rerun with sudo if target blocks high ports).${NC}"
   fi
+  while [[ " $SELECTED_PORTS " == *" $default "* ]]; do
+    ((default++))
+  done
   echo
   echo "Step 1: $protocol port scan — run on the target:"
   scan_ports="80,443,8000,8080,8443"
@@ -404,8 +417,8 @@ done
 # Port and privilege checks with automatic fallback if in use
 if [[ "$PROTOCOL" == "HTTP" ]] || [[ "$PROTOCOL" == "ALL" ]]; then
   if [[ "$PORT" -lt 1024 ]] && [[ "$EUID" -ne 0 ]]; then
-    echo -e "${YELLOW}⚠️ WARNING: Port $PORT is privileged and you are not root. Falling back to port 8000.${NC}"
-    PORT=8000
+    echo -e "${YELLOW}⚠️ WARNING: Port $PORT is privileged and you are not root. Falling back to port 8080 (rerun with sudo if target blocks 8080).${NC}"
+    PORT=8080
   fi
   if is_port_in_use "$PORT" tcp; then
     old_port="$PORT"
@@ -416,7 +429,7 @@ fi
 
 if [[ "$PROTOCOL" == "HTTPS" ]] || [[ "$PROTOCOL" == "ALL" ]]; then
   if [[ "$HTTPS_PORT" -lt 1024 ]] && [[ "$EUID" -ne 0 ]]; then
-    echo -e "${YELLOW}⚠️ WARNING: Port $HTTPS_PORT is privileged and you are not root. Falling back to port 8443.${NC}"
+    echo -e "${YELLOW}⚠️ WARNING: Port $HTTPS_PORT is privileged and you are not root. Falling back to port 8443 (rerun with sudo if target blocks 8443).${NC}"
     HTTPS_PORT=8443
   fi
   if is_port_in_use "$HTTPS_PORT" tcp; then
