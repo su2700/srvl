@@ -144,7 +144,7 @@ done
 port="$((10#$port))"
 
 if [[ -z "$remote_filepath" ]]; then
-  prompt 'Full path to file on the REMOTE machine'
+  prompt 'File path + filename on the REMOTE machine (e.g. C:\Temp\file.zip or /tmp/file.tar.gz)'
   remote_filepath="$REPLY"
 fi
 [[ -n "$remote_filepath" ]] || die 'File path is required.'
