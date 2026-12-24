@@ -7,7 +7,7 @@ A collection of specialized utility scripts designed for penetration testing and
 This repository contains three main tools:
 1. **`serve_local.sh`**: The original Bash script for serving local files.
 2. **`serve_local.py`**: A feature-rich Python port with "ADHD-friendly" UX, expanded protocol support, and better error handling.
-3. **`remote_fetch.py`**: A companion tool for the reverse flow (fetching files from a remote target to your local machine).
+3. **`remote_fetch.py` / `remote_fetch.sh`**: A companion tool for the reverse flow (fetching files from a remote target to your local machine). The Bash entry point calls the Python implementation, keeping both entry points identical in functionality.
 
 ---
 
@@ -60,12 +60,21 @@ python3 serve_local.py
 6. Start the server and run the displayed `Test-NetConnection` (Windows) or `nc -vz` (Linux) check using the final port. A closed port before startup does not establish that the network blocks it; an open port may belong to another service. Occupied ports are not automatically freed by terminating processes.
 7. **Copy the generated download command** and paste it into your shell on the target machine. Execution commands are displayed separately.
 
-### 2. Fetching Remote Files (`remote_fetch.py`)
+### 2. Fetching Remote Files (`remote_fetch.py` / `remote_fetch.sh`)
 Use this when you find "loot" on a target machine and want to download it to your local machine.
 
 ```bash
+# Using Python
 python3 remote_fetch.py
+
+# Using Bash (requires Python 3.9 or newer)
+bash remote_fetch.sh
+
+# The Bash entry point accepts the same arguments
+bash remote_fetch.sh --help
 ```
+
+Keep `remote_fetch.sh` and `remote_fetch.py` together. The Bash entry point forwards arguments, interactive input, output, and the exit status to the Python implementation; it does not start services or transfer files automatically. It also works through a symlink from another directory.
 
 **Workflow:**
 1. Enter the Remote IP and the port you want to use.
