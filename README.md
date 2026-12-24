@@ -56,7 +56,9 @@ python3 serve_local.py
 2. Select the file(s) you want to serve.
 3. Select the target OS (Linux or Windows).
 4. Select the protocol (HTTP is usually the easiest).
-5. **Copy the generated command** and paste it into your shell on the target machine.
+5. For HTTP, HTTPS, FTP, WebDAV, or Netcat, first review the displayed `nmap` command, then enter a listening port (Enter keeps the default). Step 2 displays a platform-specific connection check using your chosen port. These checks are printed for you to run on the target against your srvl server; srvl does not run them automatically.
+6. Start the server and run the displayed `Test-NetConnection` (Windows) or `nc -vz` (Linux) check using the final port. A closed port before startup does not establish that the network blocks it; an open port may belong to another service. Occupied ports are not automatically freed by terminating processes.
+7. **Copy the generated download command** and paste it into your shell on the target machine. Execution commands are displayed separately.
 
 ### 2. Fetching Remote Files (`remote_fetch.py`)
 Use this when you find "loot" on a target machine and want to download it to your local machine.

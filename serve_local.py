@@ -136,6 +136,35 @@ def find_free_port(start_port: int, is_udp: bool = False, target_ip: str = "0.0.
     return port
 
 
+def select_port(protocol: str, default: int, local_ip: str, target_os: str, is_root: bool, reserved: set[int] | None = None) -> int:
+    print(f"\n{BM}Step 1: {protocol} port scan — run on the target:{NC_COLOR}")
+    scan_ports = ','.join(str(port) for port in dict.fromkeys([80, 443, 8000, 8080, 8443, default]))
+    print(f"    nmap -Pn -sT -p {scan_ports} {local_ip}")
+    print("    Before srvl starts, a closed port does not prove that the network blocks it.")
+    print("    An open port may belong to another service. Retest after srvl starts.")
+    while True:
+        raw = prompt(f"Enter {protocol} listening port (1-65535)", str(default))
+        if not 1 <= len(raw) <= 5 or not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 65535:
+            print(f"{BR}Invalid port. Enter a number from 1 to 65535.{NC_COLOR}")
+            continue
+        port = int(raw)
+        if reserved and port in reserved:
+            print(f"{BY}Port {port} is already selected for another protocol.{NC_COLOR}")
+            continue
+        if port < 1024 and not is_root:
+            print(f"{BY}Choose a port >= 1024 when running without root.{NC_COLOR}")
+            continue
+        if is_port_in_use(port, target_ip=local_ip):
+            print(f"{BY}Port {port} is unavailable locally. Choose another port.{NC_COLOR}")
+            continue
+        print(f"\n{BM}Step 2: Test port {port} on the target after srvl starts:{NC_COLOR}")
+        if target_os == "windows":
+            print(f"    Test-NetConnection {local_ip} -Port {port}")
+        else:
+            print(f"    nc -vz {local_ip} {port}")
+        return port
+
+
 # ── Logic ─────────────────────────────────────────────────────────────────────
 
 def main():
@@ -236,6 +265,14 @@ def main():
         if ports['NC'] < 1024: ports['NC'] = 9001
         print(f"  - HTTP: {ports['HTTP']}\n  - HTTPS: {ports['HTTPS']}\n  - FTP: {ports['FTP']}\n  - NC: {ports['NC']}")
 
+    # Show diagnostics before asking for the selected TCP protocols' ports.
+    reserved_ports = {ports['SMB'], ports['DNS']} if proto_choice == 'ALL' else set()
+    for protocol in ['HTTP', 'HTTPS', 'FTP', 'WebDAV', 'NC']:
+        if proto_choice in [protocol, 'ALL']:
+            key = protocol.upper()
+            ports[key] = select_port(protocol, ports[key], local_ip, target_os, is_root, reserved_ports)
+            reserved_ports.add(ports[key])
+
     # Auto-resolve port conflicts before generating commands
     for proto_key in ['HTTP', 'HTTPS', 'FTP', 'NC', 'WEBDAV']:
         if is_port_in_use(ports[proto_key], is_udp=False, target_ip=local_ip):
@@ -265,6 +302,10 @@ def main():
                 print(f"    {BC}certutil -urlcache -split -f \"{url}\" \"{filename}\"{NC_COLOR}")
                 print(f"    {BC}curl.exe \"{url}\" -o \"{filename}\"{NC_COLOR}")
                 print(f"    {BC}PowerShell -Command \"iwr '{url}' -OutFile '{filename}'\"{NC_COLOR}")
+                ps_url = url.replace("'", "''")
+                ps_filename = filename.replace("'", "''")
+                print(f"    {DIM}PowerShell (save to user TEMP):{NC_COLOR}")
+                print(f"    {BC}(New-Object Net.WebClient).DownloadFile('{ps_url}', (Join-Path $env:TEMP '{ps_filename}')){NC_COLOR}")
 
         if proto_choice in ["HTTPS", "ALL"]:
             print(f"  {BM}▶ HTTPS ({target_os}):{NC_COLOR}")
@@ -320,6 +361,8 @@ def main():
             ps_filename = filename.replace("'", "''")
             print(f"    {DIM}PowerShell:{NC_COLOR}")
             print(f"    {BC}& '.\\{ps_filename}'{NC_COLOR}")
+            if proto_choice in ["HTTP", "ALL"]:
+                print(f"    {DIM}PowerShell (from user TEMP):{NC_COLOR} {BC}& (Join-Path $env:TEMP '{ps_filename}'){NC_COLOR}")
 
         if proto_choice == "NC":
             # NC is handled sequentially in the foreground

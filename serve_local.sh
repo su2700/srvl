@@ -122,6 +122,66 @@ find_free_port() {
   echo "$port"
 }
 
+SELECTED_PORTS=""
+select_port() {
+  local protocol="$1" variable="$2" default="${!2}" input_port candidate scan_ports
+  if (( default < 1024 && EUID != 0 )); then
+    case "$protocol" in
+      HTTP) default=8000 ;;
+      HTTPS) default=8443 ;;
+      FTP) default=2121 ;;
+    esac
+  fi
+  echo
+  echo "Step 1: $protocol port scan — run on the target:"
+  scan_ports="80,443,8000,8080,8443"
+  if [[ ",$scan_ports," != *",$default,"* ]]; then
+    scan_ports+=",$default"
+  fi
+  echo "    nmap -Pn -sT -p $scan_ports $LOCAL_IP"
+  echo "    Before srvl starts, a closed port does not prove that the network blocks it."
+  echo "    An open port may belong to another service. Retest after srvl starts."
+  while true; do
+    printf 'Enter %s listening port (1-65535) [Enter for %s]: ' "$protocol" "$default"
+    if ! IFS= read -r input_port; then
+      echo "Input ended before port selection." >&2
+      return 1
+    fi
+    input_port="${input_port:-$default}"
+    if [[ ! "$input_port" =~ ^[0-9]{1,5}$ ]]; then
+      echo "Invalid port. Enter a number from 1 to 65535."
+      continue
+    fi
+    candidate=$((10#$input_port))
+    if (( candidate < 1 || candidate > 65535 )); then
+      echo "Invalid port. Enter a number from 1 to 65535."
+      continue
+    fi
+    if [[ " $SELECTED_PORTS " == *" $candidate "* ]]; then
+      echo "Port $candidate is already selected for another protocol."
+      continue
+    fi
+    if (( candidate < 1024 && EUID != 0 )); then
+      echo "Choose a port >= 1024 when running without root."
+      continue
+    fi
+    if is_port_in_use "$candidate" tcp; then
+      echo "Port $candidate is unavailable locally. Choose another port."
+      continue
+    fi
+    printf -v "$variable" '%s' "$candidate"
+    SELECTED_PORTS+=" $candidate"
+    echo
+    echo "Step 2: Test port $candidate on the target after srvl starts:"
+    if [[ "$TARGET_OS" == "Windows" ]]; then
+      echo "    Test-NetConnection $LOCAL_IP -Port $candidate"
+    else
+      echo "    nc -vz $LOCAL_IP $candidate"
+    fi
+    break
+  done
+}
+
 get_port_process() {
   local port="$1"
   local proto="${2:-tcp}"
@@ -325,26 +385,21 @@ if [[ "$PROTOCOL" == "SCP" ]] || [[ "$PROTOCOL" == "ALL" ]]; then
   echo -e "${GREEN}✅ Using SCP username: $SCP_USER${NC}\n"
 fi
 
-# Pre-check & stop system services if root
-stop_conflicting_services
-
-# Try freeing ports with fuser if installed
-if command -v fuser >/dev/null 2>&1; then
-  case "$PROTOCOL" in
-    HTTP) fuser -k "$PORT/tcp" 2>/dev/null || true ;;
-    HTTPS) fuser -k "$HTTPS_PORT/tcp" 2>/dev/null || true ;;
-    SMB)  fuser -k "$SMB_PORT/tcp" 139/tcp 2>/dev/null || true ;;
-    FTP)  fuser -k "$FTP_PORT/tcp" 2>/dev/null || true ;;
-    TFTP) fuser -k 69/udp 2>/dev/null || true ;;
-    WebDAV) fuser -k "$WEBDAV_PORT/tcp" 2>/dev/null || true ;;
-    DNS)  fuser -k 53/udp 53/tcp 2>/dev/null || true ;;
-    NC)   fuser -k "$NC_PORT/tcp" 2>/dev/null || true ;;
-    ALL)
-      fuser -k "$PORT/tcp" "$HTTPS_PORT/tcp" "$SMB_PORT/tcp" 139/tcp "$FTP_PORT/tcp" 69/udp "$WEBDAV_PORT/tcp" 53/udp 53/tcp "$NC_PORT/tcp" 2>/dev/null || true
-      ;;
-  esac
-  sleep 0.3
+# Show diagnostics, then ask for ports before generating download commands.
+if [[ "$PROTOCOL" == "ALL" ]]; then
+  SELECTED_PORTS="$SMB_PORT 53"
 fi
+for protocol in HTTP HTTPS FTP WebDAV NC; do
+  if [[ "$PROTOCOL" == "$protocol" || "$PROTOCOL" == "ALL" ]]; then
+    case "$protocol" in
+      HTTP) select_port HTTP PORT ;;
+      HTTPS) select_port HTTPS HTTPS_PORT ;;
+      FTP) select_port FTP FTP_PORT ;;
+      WebDAV) select_port WebDAV WEBDAV_PORT ;;
+      NC) select_port NC NC_PORT ;;
+    esac
+  fi
+done
 
 # Port and privilege checks with automatic fallback if in use
 if [[ "$PROTOCOL" == "HTTP" ]] || [[ "$PROTOCOL" == "ALL" ]]; then
@@ -489,6 +544,11 @@ else
         echo "    certutil -urlcache -split -f \"http://$LOCAL_IP:$PORT/$url_encoded\" \"$f\""
         echo "    curl.exe \"http://$LOCAL_IP:$PORT/$url_encoded\" -o \"$f\""
         echo "    PowerShell -Command \"iwr 'http://$LOCAL_IP:$PORT/$url_encoded' -OutFile '$f'\""
+        ps_filename="${f//\'/\'\'}"
+        ps_http_url="http://$LOCAL_IP:$PORT/$url_encoded"
+        ps_http_url="${ps_http_url//\'/\'\'}"
+        echo "    PowerShell (save to user TEMP):"
+        echo "    (New-Object Net.WebClient).DownloadFile('$ps_http_url', (Join-Path \$env:TEMP '$ps_filename'))"
       fi
       if [[ "$PROTOCOL" == "HTTPS" ]] || [[ "$PROTOCOL" == "ALL" ]]; then
         echo -e "  ${BLUE}Windows (HTTPS - insecure):${NC}"
@@ -549,6 +609,9 @@ else
       ps_filename="${f//\'/\'\'}"
       echo "    PowerShell:"
       echo "    & '.\\$ps_filename'"
+      if [[ "$PROTOCOL" == "HTTP" || "$PROTOCOL" == "ALL" ]]; then
+        echo "    PowerShell (from user TEMP): & (Join-Path \$env:TEMP '$ps_filename')"
+      fi
     fi
   done
 fi
@@ -772,27 +835,6 @@ start_scp() {
   echo -e "\n${BLUE}Press Ctrl+C to exit when finished.${NC}"
   while true; do sleep 1; done
 }
-
-# Pre-check: try to stop conflicting system services and free up ports
-stop_conflicting_services
-
-if command -v fuser >/dev/null 2>&1; then
-  echo -e "${BLUE}🛠️  Checking and cleaning target ports...${NC}"
-  case "$PROTOCOL" in
-    HTTP) fuser -k "$PORT/tcp" 2>/dev/null || true ;;
-    HTTPS) fuser -k "$HTTPS_PORT/tcp" 2>/dev/null || true ;;
-    SMB)  fuser -k 445/tcp 139/tcp 2>/dev/null || true ;;
-    FTP)  fuser -k "$FTP_PORT/tcp" 2>/dev/null || true ;;
-    TFTP) fuser -k 69/udp 2>/dev/null || true ;;
-    WebDAV) fuser -k "$WEBDAV_PORT/tcp" 2>/dev/null || true ;;
-    DNS)  fuser -k 53/udp 53/tcp 2>/dev/null || true ;;
-    NC)   fuser -k "$NC_PORT/tcp" 2>/dev/null || true ;;
-    ALL)
-      fuser -k "$PORT/tcp" "$HTTPS_PORT/tcp" 445/tcp 139/tcp "$FTP_PORT/tcp" 69/udp "$WEBDAV_PORT/tcp" 53/udp 53/tcp "$NC_PORT/tcp" 2>/dev/null || true
-      ;;
-  esac
-  sleep 0.5 # Give the OS a moment to release the sockets
-fi
 
 case "$PROTOCOL" in
   HTTP)   start_http ;;
