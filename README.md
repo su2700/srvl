@@ -7,7 +7,7 @@ A collection of specialized utility scripts designed for penetration testing and
 This repository contains three main tools:
 1. **`serve_local.sh`**: The original Bash script for serving local files.
 2. **`serve_local.py`**: A feature-rich Python port with "ADHD-friendly" UX, expanded protocol support, and better error handling.
-3. **`remote_fetch.py` / `remote_fetch.sh`**: A companion tool for the reverse flow (fetching files from a remote target to your local machine). The Bash entry point calls the Python implementation, keeping both entry points identical in functionality.
+3. **`remote_fetch.py` / `remote_fetch.sh`**: Companion tools for the reverse flow (fetching files from a remote target to your local machine). The Shell version is an independent Bash implementation and does not call or require Python locally.
 
 ---
 
@@ -67,14 +67,15 @@ Use this when you find "loot" on a target machine and want to download it to you
 # Using Python
 python3 remote_fetch.py
 
-# Using Bash (requires Python 3.9 or newer)
+# Using standalone Bash (Bash 4+; no local Python required)
 bash remote_fetch.sh
 
-# The Bash entry point accepts the same arguments
+# Both implementations offer --ip, --port, --file, --os, and --help
 bash remote_fetch.sh --help
+bash remote_fetch.sh --ip 192.0.2.10 --port 8080 --file /tmp/report.txt --os linux
 ```
 
-Keep `remote_fetch.sh` and `remote_fetch.py` together. The Bash entry point forwards arguments, interactive input, output, and the exit status to the Python implementation; it does not start services or transfer files automatically. It also works through a symlink from another directory.
+`remote_fetch.sh` can be copied and run on its own, from any directory. It supports the same Linux/Windows command-generation workflow: HTTP, Netcat, and SMB for both platforms, plus FTP for Linux. It uses only Bash built-ins to generate commands and does not start services or transfer files automatically. Python remains one optional remote server method in the displayed commands; PHP, Ruby, BusyBox, Netcat, and native Windows options are also listed where applicable. SMB uses port 445 independently of the chosen HTTP/FTP/Netcat port.
 
 **Workflow:**
 1. Enter the Remote IP and the port you want to use.
